@@ -1,6 +1,13 @@
 package com.videodown.app.ui
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
@@ -44,6 +51,7 @@ enum class Screen { Browser, Downloads, Settings }
 @Composable
 fun VideoDownApp(
     incomingUrl: MutableStateFlow<String?> = MutableStateFlow(null),
+    openDownloads: MutableStateFlow<Boolean> = MutableStateFlow(false),
     vm: AppViewModel = viewModel(),
     browser: BrowserViewModel = viewModel(),
 ) {
@@ -66,6 +74,28 @@ fun VideoDownApp(
     val toast: (String) -> Unit = { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() }
 
     LaunchedEffect(browser) { browser.messages.collect(toast) }
+    LaunchedEffect(vm) { vm.messages.collect(toast) }
+
+    // A download notification was tapped.
+    val showDownloads by openDownloads.collectAsStateWithLifecycle()
+    LaunchedEffect(showDownloads) {
+        if (showDownloads) {
+            openDownloads.value = false
+            screen = Screen.Downloads
+            editing = false
+        }
+    }
+
+    // Android 13+: ask once (at the first download) for permission to show progress notifications.
+    var askedNotifications by rememberSaveable { mutableStateOf(false) }
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    fun askForNotificationsOnce() {
+        if (askedNotifications || Build.VERSION.SDK_INT < 33) return
+        askedNotifications = true
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
 
     // Links opened from other apps.
     val linkFromOutside by incomingUrl.collectAsStateWithLifecycle()
@@ -142,13 +172,15 @@ fun VideoDownApp(
                         onDismissCard = { browser.hideCard(tab.id) },
                         onShowCard = { browser.showCard(tab.id) },
                         onDownload = { video, option ->
-                            vm.startDownload(video, option)
+                            val started = vm.startDownload(video, option)
+                            if (started) askForNotificationsOnce()
                             scope.launch {
                                 snackbar.currentSnackbarData?.dismiss()
-                                val r = snackbar.showSnackbar(
-                                    "Added ${option.label} (simulated until Step 4)",
-                                    actionLabel = "View",
-                                )
+                                if (!started) {
+                                    snackbar.showSnackbar("Stream downloads (HLS/DASH) arrive in Step 5")
+                                    return@launch
+                                }
+                                val r = snackbar.showSnackbar("Downloading ${option.label}", actionLabel = "View")
                                 if (r == SnackbarResult.ActionPerformed) screen = Screen.Downloads
                             }
                         },
@@ -157,8 +189,25 @@ fun VideoDownApp(
                         active = state.active,
                         done = state.done,
                         onTogglePause = vm::togglePause,
+                        onCancel = vm::cancel,
+                        onDelete = vm::delete,
                         onOpenSettings = ::openSettings,
-                        onPlay = { toast("The video player comes in Step 6") },
+                        onPlay = { d ->
+                            // Until the in-app player (Step 6), open it in the phone's video player.
+                            val uri = d.savedUri ?: return@DownloadsScreen
+                            val view = Intent(Intent.ACTION_VIEW)
+                                .setDataAndType(Uri.parse(uri), d.mime ?: "video/*")
+                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            runCatching { context.startActivity(view) }.onFailure { toast("No app can play this video") }
+                        },
+                        onShare = { d ->
+                            val uri = d.savedUri ?: return@DownloadsScreen
+                            val send = Intent(Intent.ACTION_SEND)
+                                .setType(d.mime ?: "video/*")
+                                .putExtra(Intent.EXTRA_STREAM, Uri.parse(uri))
+                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            context.startActivity(Intent.createChooser(send, null))
+                        },
                     )
                     Screen.Settings -> SettingsScreen(onBack = { screen = settingsReturnTo })
                 }

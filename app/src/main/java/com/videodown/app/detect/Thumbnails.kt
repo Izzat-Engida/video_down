@@ -1,9 +1,10 @@
 package com.videodown.app.detect
 
+import android.content.Context
 import android.graphics.Bitmap
+import android.net.Uri
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
-import android.os.Build
 import android.util.LruCache
 import android.webkit.CookieManager
 import androidx.compose.runtime.Composable
@@ -31,14 +32,22 @@ object Thumbnails {
     private val cache = LruCache<String, Bitmap>(40)          // ~40 × 230 KB ≈ 9 MB
     private val failed = Collections.synchronizedSet(HashSet<String>())
     private val io = Dispatchers.IO.limitedParallelism(2)      // never more than 2 loads at once
+    private var appContext: Context? = null
+
+    fun init(context: Context) { appContext = context.applicationContext }
 
     fun cached(key: String): Bitmap? = cache.get(key)
 
     suspend fun load(src: ThumbSource): Bitmap? = withContext(io) {
         cache.get(src.key)?.let { return@withContext it }
         if (src.key in failed) return@withContext null
-        val bmp = src.posterUrl?.let { image(it, src) }
-            ?: src.mediaUrl?.takeIf { !src.isStream && MediaUrl.isHttp(it) }?.let { frame(it, src) }
+        val media = src.mediaUrl
+        val bmp = when {
+            // A finished download: grab a frame from the file on the phone (fast, no network).
+            media != null && media.startsWith("content://") -> localFrame(media) ?: src.posterUrl?.let { image(it, src) }
+            else -> src.posterUrl?.let { image(it, src) }
+                ?: media?.takeIf { !src.isStream && MediaUrl.isHttp(it) }?.let { frame(it, src) }
+        }
         if (bmp != null) cache.put(src.key, bmp) else failed += src.key
         bmp
     }
@@ -86,20 +95,20 @@ object Thumbnails {
         return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
     }
 
+    private fun localFrame(uri: String): Bitmap? {
+        val ctx = appContext ?: return null
+        return grab { it.setDataSource(ctx, Uri.parse(uri)) }
+    }
+
     /** Reads just enough of the video over the network to decode one frame. */
-    private fun frame(url: String, src: ThumbSource): Bitmap? {
+    private fun frame(url: String, src: ThumbSource): Bitmap? = grab { it.setDataSource(url, headersFor(url, src)) }
+
+    private inline fun grab(open: (MediaMetadataRetriever) -> Unit): Bitmap? {
         val r = MediaMetadataRetriever()
         return try {
-            r.setDataSource(url, headersFor(url, src))
+            open(r)
             val atUs = 1_000_000L
-            if (Build.VERSION.SDK_INT >= 27) {
-                r.getScaledFrameAtTime(atUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, WIDTH, WIDTH * 9 / 16)
-            } else {
-                r.getFrameAtTime(atUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)?.let { full ->
-                    val h = (full.height * WIDTH / full.width.coerceAtLeast(1)).coerceAtLeast(1)
-                    Bitmap.createScaledBitmap(full, WIDTH, h, true).also { if (it !== full) full.recycle() }
-                }
-            }
+            r.getScaledFrameAtTime(atUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, WIDTH, WIDTH * 9 / 16)
         } catch (_: Exception) {
             null
         } finally {

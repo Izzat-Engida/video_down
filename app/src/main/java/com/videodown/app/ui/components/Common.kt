@@ -118,7 +118,7 @@ fun BoxScope.DurationChip(text: String) {
 
 /** Circular progress with the percentage in the middle (design: Downloads screen). */
 @Composable
-fun ProgressRing(progress: Float, color: Color, label: String, modifier: Modifier = Modifier) {
+fun ProgressRing(progress: Float, color: Color, label: String, modifier: Modifier = Modifier, showPercent: Boolean = true) {
     val track = MaterialTheme.colorScheme.outline
     Box(
         modifier
@@ -138,7 +138,7 @@ fun ProgressRing(progress: Float, color: Color, label: String, modifier: Modifie
                 style = Stroke(stroke, cap = StrokeCap.Round))
         }
         Text(
-            "${(progress * 100).toInt()}%",
+            if (showPercent) "${(progress * 100).toInt()}%" else "—",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurface,
             textAlign = TextAlign.Center,

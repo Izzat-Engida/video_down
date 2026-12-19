@@ -34,7 +34,7 @@ data class DetectedVideo(
     fun thumbSource() = ThumbSource(id, posterUrl, options.firstOrNull()?.url, isStream, pageUrl, headers)
 }
 
-enum class DownloadState { Running, Paused, Done }
+enum class DownloadState { Queued, Running, Paused, Failed, Done }
 
 data class DownloadItem(
     val id: Long,
@@ -50,7 +50,12 @@ data class DownloadItem(
     val durationLabel: String = "",
     val thumbColor: Long,
     val thumb: ThumbSource? = null,     // real thumbnail, when the item came from a detected video
+    val note: String? = null,           // "Saving to gallery…", "retrying (2/5)…"
+    val error: String? = null,          // why it failed
+    val savedUri: String? = null,       // where the finished file is (content://…)
+    val mime: String? = null,
 ) {
+    val sizeKnown: Boolean get() = totalMb > 0f
     val progress: Float get() = if (totalMb <= 0f) 0f else (downloadedMb / totalMb).coerceIn(0f, 1f)
     val percent: Int get() = (progress * 100).toInt()
     val partsDone: Int get() = (partsTotal * progress).toInt()

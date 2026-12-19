@@ -5,91 +5,105 @@ import androidx.lifecycle.viewModelScope
 import com.videodown.app.data.DetectedVideo
 import com.videodown.app.data.DownloadItem
 import com.videodown.app.data.DownloadState
-import com.videodown.app.data.FakeData
 import com.videodown.app.data.QualityOption
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
+import com.videodown.app.data.ThumbSource
+import com.videodown.app.download.DownloadManager
+import com.videodown.app.download.DownloadRecord
+import com.videodown.app.download.RecordState
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
-import kotlin.random.Random
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 
-/** Everything the screens show. One immutable snapshot, like a React state object. */
+/** What the Downloads screen and the bottom bar show. */
 data class AppUiState(
-    val downloads: List<DownloadItem> = FakeData.downloads,
+    val downloads: List<DownloadItem> = emptyList(),
 ) {
     val active: List<DownloadItem> get() = downloads.filter { it.state != DownloadState.Done }
     val done: List<DownloadItem> get() = downloads.filter { it.state == DownloadState.Done }
-    val runningCount: Int get() = downloads.count { it.state == DownloadState.Running }
+    val runningCount: Int get() = downloads.count { it.state == DownloadState.Running || it.state == DownloadState.Queued }
 }
 
-/**
- * Holds the downloads list. Until Step 4 the progress is simulated so the UI feels alive;
- * the file names, qualities and sizes already come from real detected videos.
- * Step 4 swaps the simulation for the real download engine; the screens stay the same.
- */
+/** Turns the download engine's records into screen-ready items, and forwards button taps to it. */
 class AppViewModel : ViewModel() {
-    private val _state = MutableStateFlow(AppUiState())
-    val state: StateFlow<AppUiState> = _state.asStateFlow()
 
-    private var nextId = 100L
+    val state: StateFlow<AppUiState> = DownloadManager.records
+        .map { list -> AppUiState(list.map(::toItem)) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, AppUiState(DownloadManager.records.value.map(::toItem)))
 
-    init {
-        viewModelScope.launch {
-            while (isActive) {
-                delay(TICK_MS)
-                tick()
-            }
+    val messages = DownloadManager.events
+
+    /** Starts a real download. Streams (HLS/DASH) arrive in Step 5. */
+    fun startDownload(video: DetectedVideo, option: QualityOption): Boolean {
+        if (video.isStream) return false
+        DownloadManager.enqueue(video, option)
+        return true
+    }
+
+    fun togglePause(id: Long) {
+        val item = state.value.downloads.firstOrNull { it.id == id } ?: return
+        when (item.state) {
+            DownloadState.Running, DownloadState.Queued -> DownloadManager.pause(id)
+            DownloadState.Paused, DownloadState.Failed -> DownloadManager.resume(id)
+            DownloadState.Done -> Unit
         }
     }
 
-    fun startDownload(video: DetectedVideo, option: QualityOption) {
-        val ext = if (option.label == "Audio") "m4a" else "mp4"
-        val item = DownloadItem(
-            id = nextId++,
-            fileName = "${video.fileName}-${option.label.lowercase()}.$ext",
-            quality = option.label,
-            totalMb = (option.sizeMb ?: 50).toFloat(),   // unknown size: simulate 50 MB
-            downloadedMb = 0f,
-            speedMbPerSec = 3.5f,
-            state = DownloadState.Running,
-            isStream = video.isStream,
-            partsTotal = if (video.isStream) 200 else 0,
-            durationLabel = video.durationLabel,
-            thumbColor = video.thumbColor,
-            thumb = video.thumbSource(),
-        )
-        _state.update { it.copy(downloads = listOf(item) + it.downloads) }
+    fun cancel(id: Long) = DownloadManager.cancel(id)
+    fun delete(id: Long) = DownloadManager.delete(id)
+
+    private fun toItem(r: DownloadRecord) = DownloadItem(
+        id = r.id,
+        fileName = r.savedName ?: r.title,
+        quality = r.quality,
+        totalMb = if (r.totalBytes > 0) r.totalBytes / MB else 0f,
+        downloadedMb = r.downloadedBytes / MB,
+        speedMbPerSec = r.bytesPerSec / MB,
+        state = when (r.state) {
+            RecordState.Queued -> DownloadState.Queued
+            RecordState.Running -> DownloadState.Running
+            RecordState.Paused -> DownloadState.Paused
+            RecordState.Failed -> DownloadState.Failed
+            RecordState.Done -> DownloadState.Done
+        },
+        savedLabel = if (r.finishedAt > 0) dayLabel(r.finishedAt) else "",
+        durationLabel = r.durationLabel,
+        thumbColor = r.thumbColor,
+        // Finished files get their thumbnail from the file itself; others from the poster / web.
+        thumb = ThumbSource(
+            key = r.savedUri ?: r.url,
+            posterUrl = r.posterUrl,
+            mediaUrl = r.savedUri ?: r.url,
+            isStream = false,
+            pageUrl = r.pageUrl,
+            headers = r.headers,
+        ),
+        note = r.note,
+        error = r.error,
+        savedUri = r.savedUri,
+        mime = r.mime,
+    )
+
+    private fun dayLabel(millis: Long): String {
+        val then = Calendar.getInstance().apply { timeInMillis = millis }
+        val now = Calendar.getInstance()
+        val days = ((startOfDay(now) - startOfDay(then)) / 86_400_000L).toInt()
+        return when (days) {
+            0 -> "Today"
+            1 -> "Yesterday"
+            else -> SimpleDateFormat("MMM d", Locale.getDefault()).format(Date(millis))
+        }
     }
 
-    fun togglePause(id: Long) = _state.update { s ->
-        s.copy(downloads = s.downloads.map { d ->
-            if (d.id != id) d
-            else when (d.state) {
-                DownloadState.Running -> d.copy(state = DownloadState.Paused, speedMbPerSec = 0f)
-                DownloadState.Paused -> d.copy(state = DownloadState.Running, speedMbPerSec = 3.5f)
-                DownloadState.Done -> d
-            }
-        })
-    }
-
-    private fun tick() = _state.update { s ->
-        if (s.runningCount == 0) return@update s
-        s.copy(downloads = s.downloads.map { d ->
-            if (d.state != DownloadState.Running) return@map d
-            val speed = (d.speedMbPerSec + Random.nextFloat() - 0.5f).coerceIn(1.5f, 6f)
-            val got = d.downloadedMb + speed * TICK_MS / 1000f
-            if (got >= d.totalMb) {
-                d.copy(downloadedMb = d.totalMb, speedMbPerSec = 0f, state = DownloadState.Done, savedLabel = "Just now")
-            } else {
-                d.copy(downloadedMb = got, speedMbPerSec = speed)
-            }
-        })
-    }
+    private fun startOfDay(c: Calendar): Long = (c.clone() as Calendar).apply {
+        set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+    }.timeInMillis
 
     private companion object {
-        const val TICK_MS = 500L
+        const val MB = 1_048_576f
     }
 }

@@ -45,6 +45,14 @@ object AppIcons {
         )
     }
     val Share by lazy { outline("Share", "M4 12v7a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-7", "M12 3v12M8 7l4-4 4 4") }
+    val More by lazy {
+        filled(
+            "More",
+            "M13.8 5a1.8 1.8 0 1 1-3.6 0a1.8 1.8 0 1 1 3.6 0z",
+            "M13.8 12a1.8 1.8 0 1 1-3.6 0a1.8 1.8 0 1 1 3.6 0z",
+            "M13.8 19a1.8 1.8 0 1 1-3.6 0a1.8 1.8 0 1 1 3.6 0z",
+        )
+    }
     val Plus by lazy { outline("Plus", "M12 5v14M5 12h14") }
     val Search by lazy { outline("Search", "M18 11a7 7 0 1 1-14 0a7 7 0 1 1 14 0z", "M20 20l-3.5-3.5") }
     val VideoFile by lazy {
