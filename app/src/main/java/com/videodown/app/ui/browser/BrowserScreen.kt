@@ -1,5 +1,7 @@
 package com.videodown.app.ui.browser
 
+import android.webkit.WebView
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -7,18 +9,15 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -32,6 +31,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -41,26 +41,32 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.videodown.app.data.DetectedVideo
-import com.videodown.app.data.FakeData
 import com.videodown.app.data.QualityOption
 import com.videodown.app.ui.components.RoundIconButton
 import com.videodown.app.ui.components.Thumbnail
 import com.videodown.app.ui.icons.AppIcons
 
 /**
- * Browser screen. In Step 1 the page is a drawn stand-in; Step 2 puts a real WebView here.
- * The "Video found" card floats above the bottom bar like in the design.
+ * Browser screen: the Home page for a new tab, otherwise the tab's live WebView.
+ * The "Video found" card floats above the bottom bar when the page has videos
+ * (filled by real detection in Step 3).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BrowserScreen(
+    tab: TabInfo,
+    webView: WebView?,
     detected: List<DetectedVideo>,
     cardVisible: Boolean,
+    onSearch: () -> Unit,
+    onOpen: (String) -> Unit,
+    onRetry: () -> Unit,
     onDismissCard: () -> Unit,
     onDownload: (DetectedVideo, QualityOption) -> Unit,
     modifier: Modifier = Modifier,
@@ -68,10 +74,16 @@ fun BrowserScreen(
     var showAll by rememberSaveable { mutableStateOf(false) }
 
     Box(modifier.fillMaxSize()) {
-        FakePage(Modifier.fillMaxSize())
+        if (tab.isHome || webView == null) {
+            HomePage(onSearch = onSearch, onOpen = onOpen)
+        } else {
+            key(webView) { WebPage(webView, Modifier.fillMaxSize()) }
+        }
+
+        tab.error?.let { ErrorPanel(it, onRetry, Modifier.fillMaxSize()) }
 
         val main = detected.firstOrNull()
-        if (cardVisible && main != null) {
+        if (cardVisible && main != null && !tab.isHome) {
             VideoFoundCard(
                 video = main,
                 moreCount = detected.size - 1,
@@ -94,9 +106,8 @@ fun BrowserScreen(
         ) {
             AllVideosSheet(
                 videos = detected,
-                onDownload = { v ->
-                    onDownload(v, v.options.first())
-                },
+                host = tab.host,
+                onDownload = { v -> onDownload(v, v.options.first()) },
                 onDownloadAll = {
                     detected.forEach { onDownload(it, it.options.first()) }
                     showAll = false
@@ -106,43 +117,43 @@ fun BrowserScreen(
     }
 }
 
-/** Stand-in for a web page with a video, matching the design mock. */
 @Composable
-private fun FakePage(modifier: Modifier = Modifier) {
+private fun ErrorPanel(message: String, onRetry: () -> Unit, modifier: Modifier = Modifier) {
     val colors = MaterialTheme.colorScheme
-    Column(modifier.verticalScroll(rememberScrollState())) {
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .aspectRatio(16f / 9f)
-                .background(colors.surface),
-            contentAlignment = Alignment.Center,
+    Box(modifier.background(colors.background), contentAlignment = Alignment.Center) {
+        Column(
+            Modifier.padding(32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Box(
-                Modifier
-                    .size(64.dp)
-                    .background(colors.onSurface.copy(alpha = 0.12f), CircleShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(AppIcons.Play, contentDescription = "Play video", tint = colors.onSurface)
-            }
-        }
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(FakeData.PAGE_TITLE, style = MaterialTheme.typography.headlineSmall, color = colors.onSurface)
-            Text(FakeData.PAGE_META, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+            Icon(AppIcons.Globe, contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(48.dp))
+            Text("Can't open this page", style = MaterialTheme.typography.headlineSmall, color = colors.onSurface)
+            Text(friendlyError(message), style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant,
+                textAlign = TextAlign.Center)
             Spacer(Modifier.height(8.dp))
-            listOf(0.88f, 0.72f, 0.8f, 0.6f).forEach { w ->
-                Box(
-                    Modifier
-                        .fillMaxWidth(w)
-                        .height(8.dp)
-                        .background(colors.surfaceVariant, CircleShape),
-                )
+            Button(
+                onClick = onRetry,
+                modifier = Modifier.height(48.dp),
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
+            ) {
+                Icon(AppIcons.Reload, contentDescription = null, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.size(8.dp))
+                Text("Try again", style = MaterialTheme.typography.labelLarge)
             }
         }
-        // Room to scroll the page out from under the floating "Video found" card.
-        Spacer(Modifier.height(280.dp))
     }
+}
+
+/** WebView errors are things like "net::ERR_NAME_NOT_RESOLVED"; say what they mean. */
+private fun friendlyError(raw: String): String = when {
+    "NAME_NOT_RESOLVED" in raw -> "The address couldn't be found. Check the spelling."
+    "INTERNET_DISCONNECTED" in raw -> "You're offline. Check your connection."
+    "TIMED_OUT" in raw -> "The site took too long to answer."
+    "CONNECTION_REFUSED" in raw -> "The site refused the connection."
+    "CLEARTEXT" in raw -> "This site isn't secure and was blocked."
+    raw.startsWith("net::") -> "Something went wrong loading the page ($raw)."
+    else -> raw
 }
 
 @Composable
@@ -162,7 +173,7 @@ private fun VideoFoundCard(
         modifier = modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.large,
         color = colors.surface,
-        border = androidx.compose.foundation.BorderStroke(1.dp, colors.outline),
+        border = BorderStroke(1.dp, colors.outline),
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -239,6 +250,7 @@ private fun VideoFoundCard(
 @Composable
 private fun AllVideosSheet(
     videos: List<DetectedVideo>,
+    host: String,
     onDownload: (DetectedVideo) -> Unit,
     onDownloadAll: () -> Unit,
 ) {
@@ -251,7 +263,7 @@ private fun AllVideosSheet(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text("${videos.size} videos on this page", style = MaterialTheme.typography.headlineSmall, color = colors.onSurface)
-        Text(FakeData.PAGE_HOST, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+        Text(host, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
         Spacer(Modifier.height(8.dp))
         videos.forEach { v ->
             val opt = v.options.first()
@@ -286,7 +298,7 @@ private fun AllVideosSheet(
                 .padding(top = 8.dp)
                 .height(48.dp),
             shape = CircleShape,
-            border = androidx.compose.foundation.BorderStroke(1.dp, colors.outline),
+            border = BorderStroke(1.dp, colors.outline),
         ) {
             Text("Download all (${videos.size})", style = MaterialTheme.typography.labelLarge, color = colors.onSurface)
         }

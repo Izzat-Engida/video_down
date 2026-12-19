@@ -22,6 +22,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -34,54 +35,87 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.videodown.app.ui.browser.TabInfo
 import com.videodown.app.ui.icons.AppIcons
 import com.videodown.app.ui.theme.VideoDownTheme
 
 /**
- * The bottom browser bar from the design: Back · address field · Downloads (with badge) · Tabs.
- * It sits at the bottom so the address and downloads are reachable with one thumb.
+ * The bottom browser bar: Back · address · Downloads · Tabs.
+ * While typing an address it becomes one wide field with a Cancel button.
+ * A thin lime line on top shows page-load progress.
  */
 @Composable
 fun BrowserBar(
-    url: String?,                       // null = show "Search or type a URL"
-    downloadsSelected: Boolean,
+    tab: TabInfo?,                 // null on the Downloads screen (shows the search placeholder)
+    tabCount: Int,
     activeDownloads: Int,
+    downloadsSelected: Boolean,
+    editing: Boolean,
+    canGoBack: Boolean,
+    onEditingChange: (Boolean) -> Unit,
+    onSubmit: (String) -> Unit,
     onBack: () -> Unit,
-    onSubmitUrl: (String) -> Unit,
-    onAddressClick: (() -> Unit)?,      // when set, tapping the field calls this instead of editing
+    onReload: () -> Unit,
+    onStop: () -> Unit,
     onDownloads: () -> Unit,
     onTabs: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
+    val icon = VideoDownTheme.extra.icon
+
     Column(modifier.background(colors.background).windowInsetsPadding(WindowInsets.navigationBars)) {
-        HorizontalDivider(color = colors.outlineVariant)
+        if (tab != null && tab.loading && !editing) {
+            LinearProgressIndicator(
+                progress = { (tab.progress.coerceIn(5, 100)) / 100f },
+                modifier = Modifier.fillMaxWidth().height(2.dp),
+                color = colors.primary,
+                trackColor = colors.outlineVariant,
+                drawStopIndicator = {},
+                gapSize = 0.dp,
+            )
+        } else {
+            HorizontalDivider(color = colors.outlineVariant, thickness = 2.dp)
+        }
+
         Row(
             Modifier
                 .fillMaxWidth()
-                .height(80.dp)
+                .height(78.dp)
                 .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
-                Icon(AppIcons.Back, "Back", tint = VideoDownTheme.extra.icon)
+            if (editing) {
+                AddressEditor(
+                    initial = tab?.url.orEmpty(),
+                    onSubmit = { onSubmit(it); onEditingChange(false) },
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = { onEditingChange(false) }, modifier = Modifier.size(48.dp)) {
+                    Icon(AppIcons.Close, "Cancel", tint = icon)
+                }
+            } else {
+            IconButton(onClick = onBack, enabled = canGoBack, modifier = Modifier.size(48.dp)) {
+                Icon(AppIcons.Back, "Back", tint = if (canGoBack) icon else icon.copy(alpha = 0.35f))
             }
 
-            AddressField(
-                url = url,
-                onSubmit = onSubmitUrl,
-                onClickInstead = onAddressClick,
+            AddressPill(
+                tab = tab,
+                onClick = { onEditingChange(true) },
+                onReload = onReload,
+                onStop = onStop,
                 modifier = Modifier.weight(1f),
             )
 
@@ -90,12 +124,12 @@ fun BrowserBar(
                     onClick = onDownloads,
                     modifier = Modifier
                         .size(48.dp)
-                        .background(if (downloadsSelected) colors.primaryContainer else colors.background, CircleShape),
+                        .background(if (downloadsSelected) colors.primaryContainer else Color.Transparent, CircleShape),
                 ) {
                     Icon(
                         AppIcons.Download,
                         contentDescription = if (activeDownloads > 0) "Downloads, $activeDownloads active" else "Downloads",
-                        tint = if (downloadsSelected) colors.primary else VideoDownTheme.extra.icon,
+                        tint = if (downloadsSelected) colors.primary else icon,
                     )
                 }
                 if (!downloadsSelected) {
@@ -107,82 +141,95 @@ fun BrowserBar(
                 Box(
                     Modifier
                         .size(24.dp)
-                        .border(2.dp, VideoDownTheme.extra.icon, RoundedCornerShape(6.dp))
-                        .semantics { contentDescription = "Tabs, 1 open" },
+                        .border(2.dp, icon, RoundedCornerShape(6.dp))
+                        .semantics { contentDescription = "Tabs and menu, $tabCount open" },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("1", style = MaterialTheme.typography.labelSmall, color = VideoDownTheme.extra.icon)
+                    Text(if (tabCount > 9) "9+" else "$tabCount", style = MaterialTheme.typography.labelSmall, color = icon)
                 }
+            }
             }
         }
     }
 }
 
 @Composable
-private fun AddressField(
-    url: String?,
-    onSubmit: (String) -> Unit,
-    onClickInstead: (() -> Unit)?,
+private fun AddressPill(
+    tab: TabInfo?,
+    onClick: () -> Unit,
+    onReload: () -> Unit,
+    onStop: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
-    var editing by remember { mutableStateOf(false) }
-    var hadFocus by remember { mutableStateOf(false) }
-    var text by remember(url) { mutableStateOf(url.orEmpty()) }
+    val onPage = tab != null && !tab.isHome
+    Row(
+        modifier
+            .height(48.dp)
+            .background(colors.surfaceVariant, CircleShape)
+            .clickable(role = Role.Button, onClickLabel = "Edit address", onClick = onClick)
+            .padding(start = 16.dp, end = if (onPage) 0.dp else 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        val (leadIcon, leadLabel) = when {
+            !onPage -> AppIcons.Search to null
+            tab!!.isSecure -> AppIcons.Lock to "Secure connection"
+            else -> AppIcons.LockOpen to "Not secure"
+        }
+        Icon(leadIcon, contentDescription = leadLabel, tint = colors.onSurfaceVariant, modifier = Modifier.size(16.dp))
+        Text(
+            text = if (onPage) tab!!.host else "Search or type a URL",
+            style = MaterialTheme.typography.bodyLarge,
+            color = if (onPage) colors.onSurface else colors.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (onPage) {
+            IconButton(onClick = if (tab!!.loading) onStop else onReload, modifier = Modifier.size(48.dp)) {
+                Icon(
+                    if (tab.loading) AppIcons.Close else AppIcons.Reload,
+                    contentDescription = if (tab.loading) "Stop loading" else "Reload",
+                    tint = VideoDownTheme.extra.icon,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AddressEditor(initial: String, onSubmit: (String) -> Unit, modifier: Modifier = Modifier) {
+    val colors = MaterialTheme.colorScheme
+    // Start with the whole URL selected, so typing replaces it (like every browser).
+    var value by remember { mutableStateOf(TextFieldValue(initial, TextRange(0, initial.length))) }
     val focus = remember { FocusRequester() }
-    val focusManager = LocalFocusManager.current
+    LaunchedEffect(Unit) { focus.requestFocus() }
 
-    val shell = modifier
-        .height(48.dp)
-        .background(colors.surfaceVariant, CircleShape)
-        .padding(horizontal = 16.dp)
-
-    if (editing) {
-        LaunchedEffect(Unit) { focus.requestFocus() }
-        Box(shell, contentAlignment = Alignment.CenterStart) {
-            BasicTextField(
-                value = text,
-                onValueChange = { text = it },
-                singleLine = true,
-                textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
-                cursorBrush = SolidColor(colors.primary),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
-                keyboardActions = KeyboardActions(onGo = {
-                    onSubmit(text)
-                    editing = false
-                    focusManager.clearFocus()
-                }),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .focusRequester(focus)
-                    .onFocusChanged {
-                        // The field reports "not focused" once before it gains focus; ignore that one.
-                        if (it.isFocused) hadFocus = true else if (hadFocus) { editing = false; hadFocus = false }
-                    }
-                    .semantics { contentDescription = "Address" },
-            )
+    Box(
+        modifier
+            .height(48.dp)
+            .background(colors.surfaceVariant, CircleShape)
+            .border(2.dp, colors.primary, CircleShape)
+            .padding(horizontal = 16.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        if (value.text.isEmpty()) {
+            Text("Search or type a URL", style = MaterialTheme.typography.bodyLarge, color = colors.onSurfaceVariant)
         }
-    } else {
-        Row(
-            shell.clickable(role = Role.Button, onClickLabel = "Edit address") {
-                if (onClickInstead != null) onClickInstead() else editing = true
-            },
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Icon(
-                if (url == null) AppIcons.Search else AppIcons.Lock,
-                contentDescription = if (url == null) null else "Secure connection",
-                tint = colors.onSurfaceVariant,
-                modifier = Modifier.size(16.dp),
-            )
-            Text(
-                text = url?.substringBefore('/') ?: "Search or type a URL",
-                style = MaterialTheme.typography.bodyLarge.copy(fontSize = MaterialTheme.typography.bodyLarge.fontSize * 0.94f),
-                color = if (url == null) colors.onSurfaceVariant else colors.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+        BasicTextField(
+            value = value,
+            onValueChange = { value = it },
+            singleLine = true,
+            textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
+            cursorBrush = SolidColor(colors.primary),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go, autoCorrectEnabled = false),
+            keyboardActions = KeyboardActions(onGo = { onSubmit(value.text) }),
+            modifier = Modifier
+                .fillMaxWidth()
+                .focusRequester(focus)
+                .semantics { contentDescription = "Address" },
+        )
     }
 }

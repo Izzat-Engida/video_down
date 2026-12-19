@@ -18,8 +18,8 @@ import kotlin.random.Random
 
 /** Everything the screens show. One immutable snapshot, like a React state object. */
 data class AppUiState(
-    val url: String = FakeData.PAGE_URL,
-    val detected: List<DetectedVideo> = FakeData.detectedVideos,
+    // Filled by real detection in Step 3; empty until then so real pages never show fake videos.
+    val detected: List<DetectedVideo> = emptyList(),
     val videoCardVisible: Boolean = true,
     val downloads: List<DownloadItem> = FakeData.downloads,
 ) {
@@ -45,11 +45,6 @@ class AppViewModel : ViewModel() {
                 tick()
             }
         }
-    }
-
-    fun loadUrl(input: String) {
-        val clean = input.trim().removePrefix("https://").removePrefix("http://")
-        if (clean.isNotEmpty()) _state.update { it.copy(url = clean, videoCardVisible = true) }
     }
 
     fun dismissVideoCard() = _state.update { it.copy(videoCardVisible = false) }

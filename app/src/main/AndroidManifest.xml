@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Needed from Step 2 (browsing) onward; declared now so the shell is complete. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- A browser must open plain http:// sites too; the address bar shows an open lock for them. -->
 
     <application
         android:allowBackup="true"
@@ -10,6 +10,7 @@
         android:roundIcon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="true"
+        android:usesCleartextTraffic="true"
         android:theme="@style/Theme.VideoDown">
 
         <activity

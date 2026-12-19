@@ -2,46 +2,9 @@ package com.videodown.app.data
 
 /**
  * Step 1 only: stand-in data so every screen can be clicked through.
- * Step 2 replaces the fake page, Step 3 the detected videos, Step 4 the downloads.
+ * Step 4 replaces these with real downloads.
  */
 object FakeData {
-    const val PAGE_URL = "videos.example.com/watch/sunset"
-    const val PAGE_HOST = "videos.example.com"
-    const val PAGE_TITLE = "Sunset timelapse over the bay"
-    const val PAGE_META = "Example Channel · 12K views · 2:14"
-
-    val detectedVideos = listOf(
-        DetectedVideo(
-            id = "main",
-            fileName = "sunset-timelapse",
-            format = "MP4",
-            durationLabel = "2:14",
-            options = listOf(
-                QualityOption("1080p", 124),
-                QualityOption("720p", 68),
-                QualityOption("480p", 31),
-                QualityOption("Audio", 3),
-            ),
-            thumbColor = 0xFF334155,
-        ),
-        DetectedVideo(
-            id = "clip",
-            fileName = "sunset-behind-the-scenes",
-            format = "MP4",
-            durationLabel = "0:48",
-            options = listOf(QualityOption("720p", 22)),
-            thumbColor = 0xFF475569,
-        ),
-        DetectedVideo(
-            id = "stream",
-            fileName = "sunset-live-replay",
-            format = "HLS",
-            durationLabel = "12:05",
-            options = listOf(QualityOption("1080p", 140)),
-            thumbColor = 0xFF1E3A5F,
-        ),
-    )
-
     val downloads = listOf(
         DownloadItem(
             id = 1, fileName = "sunset-timelapse-1080p.mp4", quality = "1080p",
