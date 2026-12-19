@@ -2,6 +2,7 @@ package com.videodown.app.detect
 
 import com.videodown.app.data.DetectedVideo
 import com.videodown.app.data.QualityOption
+import com.videodown.app.stream.StreamInfo
 import org.json.JSONObject
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -37,12 +38,16 @@ class TabDetector {
     private val probeQueue = LinkedHashSet<String>()
     private var probesUsed = 0
     private var lastHeaders: Map<String, String> = emptyMap()
+    private val streamInfo = HashMap<String, StreamInfo?>()      // playlist URL → what it contains (null = couldn't read)
+    private val streamQueue = LinkedHashSet<String>()
+    private val subPlaylists = HashSet<String>()                 // quality/audio playlists of a known stream
 
     /** A new page started: forget the old page's videos. */
     fun reset(url: String) = synchronized(lock) {
         pageUrl = url
         pageTitle = ""
         network.clear(); frames.clear(); maybeMedia.clear(); probeQueue.clear()
+        streamInfo.clear(); streamQueue.clear(); subPlaylists.clear()
         probesUsed = 0
     }
 
@@ -66,7 +71,9 @@ class TabDetector {
                 return false
             }
             if (!kind.isStream && MediaUrl.looksLikeSegment(url)) return false
+            if (kind.isStream && url in subPlaylists) return false
             if (network.containsKey(url)) return false
+            if (kind.isStream) streamQueue += url
             network[url] = NetHit(url, kind, keep(headers))
             lastHeaders = keep(headers)
             if (!kind.isStream) queueProbe(url)
@@ -87,6 +94,22 @@ class TabDetector {
             data.videos.flatMap { it.sources }.forEach { if (!(MediaUrl.kindOf(it.url, it.type)?.isStream ?: false)) queueProbe(it.url) }
             data.links.forEach { if (MediaUrl.kindOf(it.url)?.isStream == false) queueProbe(it.url) }
             return true
+        }
+    }
+
+    /** Stream playlists that still need reading (each is handed out once). */
+    fun takeStreamChecks(): List<String> = synchronized(lock) {
+        val out = streamQueue.toList()
+        streamQueue.clear()
+        out
+    }
+
+    /** What a stream's playlist contains. Its quality/audio playlists stop counting as separate videos. */
+    fun onStreamInfo(url: String, info: StreamInfo?) = synchronized(lock) {
+        streamInfo[url] = info
+        if (info != null) {
+            subPlaylists += info.subPlaylists
+            info.subPlaylists.forEach { network.remove(it) }
         }
     }
 
@@ -161,12 +184,24 @@ class TabDetector {
                 // The first playlist of a host is the master; later ones are its quality variants (Step 5 lists those).
                 val host = MediaUrl.hostOf(hit.url).orEmpty() + hit.kind
                 if (!seenStreamHosts.add(host)) return@forEach
+                val info = streamInfo[hit.url]
+                val options = info?.variants?.takeIf { it.isNotEmpty() }?.map { v ->
+                    QualityOption(
+                        label = v.label,
+                        sizeMb = v.estBytes?.let { b -> (b / 1_048_576).toInt().coerceAtLeast(1) },
+                        url = hit.url,
+                        variantId = v.id,
+                        audioId = v.audioId,
+                        approx = true,
+                    )
+                } ?: listOf(QualityOption("Auto", null, hit.url))
+                val fromPlayer = blobPlayer?.let { durationLabel(it.duration) }.orEmpty()
                 scored += streamScore to video(
-                    listOf(QualityOption("Auto", null, hit.url)), hit.kind,
-                    duration = blobPlayer?.let { durationLabel(it.duration) }.orEmpty(),
+                    options, hit.kind,
+                    duration = fromPlayer.ifEmpty { info?.let { durationLabel(it.durationSec) }.orEmpty() },
                     headers = hit.headers,
                     poster = blobPlayer?.poster?.ifBlank { null },
-                )
+                ).copy(blockedReason = info?.blockedReason)
             } else {
                 val label = MediaUrl.heightHint(hit.url)?.let(::heightLabel)
                 scored += 40 to video(listOf(option(hit.url, label, hit.kind)), hit.kind, "", hit.headers)

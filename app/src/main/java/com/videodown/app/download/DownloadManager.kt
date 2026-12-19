@@ -8,6 +8,8 @@ import android.webkit.MimeTypeMap
 import androidx.core.content.ContextCompat
 import com.videodown.app.data.DetectedVideo
 import com.videodown.app.data.QualityOption
+import com.videodown.app.stream.Remuxer
+import com.videodown.app.stream.StreamDownloader
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -93,6 +95,9 @@ object DownloadManager {
             thumbColor = video.thumbColor,
             state = RecordState.Queued,
             totalBytes = option.sizeMb?.let { it * 1_048_576L } ?: -1,
+            isStream = video.isStream,
+            variantId = option.variantId,
+            audioId = option.audioId,
         )
         _records.update { listOf(rec) + it }
         persist(force = true)
@@ -119,6 +124,7 @@ object DownloadManager {
     fun cancel(id: Long) {
         jobs.remove(id)?.cancel()
         partFile(id).delete()
+        streamDir(id).deleteRecursively()
         _records.update { list -> list.filter { it.id != id } }
         persist(force = true)
     }
@@ -146,6 +152,7 @@ object DownloadManager {
     private suspend fun run(id: Long) {
         val rec = find(id) ?: return
         update(id) { it.copy(state = RecordState.Running, note = null, error = null) }
+        if (rec.isStream) return runStream(rec)
         val part = partFile(id)
         part.parentFile?.mkdirs()
 
@@ -263,6 +270,84 @@ object DownloadManager {
         }
     }
 
+    /**
+     * HLS / DASH: download all pieces (resumable), join them, convert to MP4, save to Gallery.
+     */
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    private suspend fun runStream(rec: DownloadRecord) {
+        val id = rec.id
+        val dir = streamDir(id).apply { mkdirs() }
+        rec.totalBytes.takeIf { it > 0 }?.let { est ->
+            try { ensureSpace(est * 3) } catch (e: StopDownload) { return fail(id, e.message ?: "Not enough free space") }
+        }
+        val downloader = StreamDownloader(
+            manifestUrl = rec.url,
+            isDash = rec.format == "DASH",
+            variantId = rec.variantId,
+            audioId = rec.audioId,
+            pageUrl = rec.pageUrl,
+            headers = rec.headers,
+            workDir = dir,
+        )
+        downloader.onProgress = { bytes, done, total, speed ->
+            update(id) { r ->
+                // Estimate the final size from the pieces done so far.
+                val est = if (done > 0 && total > 0) bytes * total / done else r.totalBytes
+                r.copy(downloadedBytes = bytes, partsDone = done, partsTotal = total, bytesPerSec = speed, totalBytes = est)
+            }
+            persist(force = false)
+        }
+
+        val joined = try {
+            downloader.run()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: StreamDownloader.Blocked) {
+            return fail(id, e.message ?: "This stream can't be downloaded.")
+        } catch (e: IOException) {
+            return fail(id, friendly(e) + " Tap retry to continue where it stopped.")
+        } catch (e: Exception) {
+            return fail(id, "Couldn't read this stream: ${e.message ?: "unknown error"}")
+        }
+
+        // Convert to a normal MP4. If that's impossible, keep the joined file as it is.
+        update(id) { it.copy(bytesPerSec = 0, note = "Converting to MP4…") }
+        val mp4 = File(dir, "output.mp4")
+        var output = mp4
+        var mime = "video/mp4"
+        try {
+            Remuxer.toMp4(appContext, joined.video, joined.audio, mp4) { pct ->
+                update(id) { it.copy(note = "Converting to MP4… $pct%") }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (joined.audio != null) return fail(id, "Couldn't merge video and audio: ${e.message ?: "unknown error"}")
+            output = joined.video                                   // fMP4 plays as .mp4; TS stays .ts
+            mime = if (joined.fmp4) "video/mp4" else "video/mp2t"
+        }
+
+        update(id) { it.copy(note = "Saving to gallery…") }
+        try {
+            val current = find(id) ?: return
+            val saved = GallerySaver.save(appContext, output, displayName(current, mime), mime)
+            val size = output.length()
+            dir.deleteRecursively()
+            update(id) {
+                it.copy(
+                    state = RecordState.Done, note = null, bytesPerSec = 0, mime = mime,
+                    totalBytes = size, downloadedBytes = size, partsDone = it.partsTotal,
+                    savedUri = saved.uri.toString(), savedName = saved.displayName,
+                    finishedAt = System.currentTimeMillis(),
+                )
+            }
+            persist(force = true)
+            _events.tryEmit("Saved ${saved.displayName}")
+        } catch (e: Exception) {
+            fail(id, "Couldn't save to the gallery: ${e.message ?: "unknown error"}")
+        }
+    }
+
     private fun open(rec: DownloadRecord, from: Long): HttpURLConnection {
         val c = URL(rec.url).openConnection() as HttpURLConnection
         c.instanceFollowRedirects = true
@@ -314,6 +399,7 @@ object DownloadManager {
     }
 
     private fun partFile(id: Long) = File(appContext.filesDir, "partial/$id.part")
+    private fun streamDir(id: Long) = File(appContext.filesDir, "partial/$id")
 
     private fun mimeFor(rec: DownloadRecord): String = when (rec.format) {
         "WEBM" -> "video/webm"
@@ -324,9 +410,14 @@ object DownloadManager {
     }
 
     private fun displayName(rec: DownloadRecord, mime: String): String {
-        val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime)
-            ?: when (mime) { "video/webm" -> "webm"; "video/quicktime" -> "mov"; else -> "mp4" }
+        val ext = when (mime) {
+            "video/mp2t" -> "ts"
+            "video/webm" -> "webm"
+            "video/quicktime" -> "mov"
+            else -> MimeTypeMap.getSingleton().getExtensionFromMimeType(mime) ?: "mp4"
+        }
         val quality = rec.quality.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')
-        return if (quality.isEmpty() || quality == rec.format.lowercase()) "${rec.title}.$ext" else "${rec.title}-$quality.$ext"
+        val plain = quality.isEmpty() || quality == rec.format.lowercase() || quality == "original" || quality == "auto"
+        return if (plain) "${rec.title}.$ext" else "${rec.title}-$quality.$ext"
     }
 }

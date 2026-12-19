@@ -37,11 +37,11 @@ class AppViewModel : ViewModel() {
 
     val messages = DownloadManager.events
 
-    /** Starts a real download. Streams (HLS/DASH) arrive in Step 5. */
-    fun startDownload(video: DetectedVideo, option: QualityOption): Boolean {
-        if (video.isStream) return false
+    /** Starts a download. Returns why it can't start (DRM, live…), or null when it started. */
+    fun startDownload(video: DetectedVideo, option: QualityOption): String? {
+        video.blockedReason?.let { return it }
         DownloadManager.enqueue(video, option)
-        return true
+        return null
     }
 
     fun togglePause(id: Long) {
@@ -71,6 +71,9 @@ class AppViewModel : ViewModel() {
             RecordState.Done -> DownloadState.Done
         },
         savedLabel = if (r.finishedAt > 0) dayLabel(r.finishedAt) else "",
+        isStream = r.isStream,
+        partsTotal = if (r.state == RecordState.Done) 0 else r.partsTotal,
+        partsDone = r.partsDone,
         durationLabel = r.durationLabel,
         thumbColor = r.thumbColor,
         // Finished files get their thumbnail from the file itself; others from the poster / web.
@@ -78,7 +81,7 @@ class AppViewModel : ViewModel() {
             key = r.savedUri ?: r.url,
             posterUrl = r.posterUrl,
             mediaUrl = r.savedUri ?: r.url,
-            isStream = false,
+            isStream = r.isStream,
             pageUrl = r.pageUrl,
             headers = r.headers,
         ),

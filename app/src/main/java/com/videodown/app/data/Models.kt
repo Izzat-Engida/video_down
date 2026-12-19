@@ -5,6 +5,9 @@ data class QualityOption(
     val label: String,       // "1080p", "720p", "Auto" (streams), "Original"
     val sizeMb: Int?,        // null = not known (yet)
     val url: String = "",    // the file or playlist to download
+    val variantId: String? = null,   // streams: which quality inside the playlist
+    val audioId: String? = null,     // streams: separate audio track, if any
+    val approx: Boolean = false,     // size is an estimate (streams: bitrate × length)
 )
 
 /** Everything needed to show a picture of a video: a poster image, or a frame from the file. */
@@ -28,6 +31,7 @@ data class DetectedVideo(
     val pageUrl: String = "",            // sent as Referer when downloading
     val headers: Map<String, String> = emptyMap(),  // User-Agent, Origin… seen on the page's own request
     val posterUrl: String? = null,       // the player's poster or the page's preview image
+    val blockedReason: String? = null,   // e.g. "DRM-protected: can't be downloaded"
 ) {
     val isStream: Boolean get() = format == "HLS" || format == "DASH"
 
@@ -46,6 +50,7 @@ data class DownloadItem(
     val state: DownloadState,
     val isStream: Boolean = false,
     val partsTotal: Int = 0,
+    val partsDone: Int = 0,
     val savedLabel: String = "",    // "Today", "Dec 16"
     val durationLabel: String = "",
     val thumbColor: Long,
@@ -55,8 +60,12 @@ data class DownloadItem(
     val savedUri: String? = null,       // where the finished file is (content://…)
     val mime: String? = null,
 ) {
-    val sizeKnown: Boolean get() = totalMb > 0f
-    val progress: Float get() = if (totalMb <= 0f) 0f else (downloadedMb / totalMb).coerceIn(0f, 1f)
+    val sizeKnown: Boolean get() = totalMb > 0f || partsTotal > 0
+    val progress: Float
+        get() = when {
+            partsTotal > 0 -> (partsDone.toFloat() / partsTotal).coerceIn(0f, 1f)   // streams: by pieces
+            totalMb <= 0f -> 0f
+            else -> (downloadedMb / totalMb).coerceIn(0f, 1f)
+        }
     val percent: Int get() = (progress * 100).toInt()
-    val partsDone: Int get() = (partsTotal * progress).toInt()
 }

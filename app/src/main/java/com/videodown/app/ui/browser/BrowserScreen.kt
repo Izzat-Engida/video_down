@@ -216,8 +216,10 @@ private fun VideoFoundCard(
 ) {
     val colors = MaterialTheme.colorScheme
     val options = video.options.take(4)
-    var picked by rememberSaveable(video.id) { mutableStateOf(options.first().url) }
-    val chosen = options.firstOrNull { it.url == picked } ?: options.first()
+    // Stream qualities share one playlist URL, so a choice is identified by URL + quality id.
+    fun key(o: QualityOption) = o.url + "#" + o.variantId.orEmpty()
+    var picked by rememberSaveable(video.id) { mutableStateOf(key(options.first())) }
+    val chosen = options.firstOrNull { key(it) == picked } ?: options.first()
 
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -250,7 +252,7 @@ private fun VideoFoundCard(
             // Hidden when there is only one choice (nothing to pick).
             if (options.size > 1) Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 options.forEach { opt ->
-                    val on = opt.url == chosen.url
+                    val on = key(opt) == key(chosen)
                     Column(
                         Modifier
                             .weight(1f)
@@ -258,32 +260,41 @@ private fun VideoFoundCard(
                             .clip(MaterialTheme.shapes.small)
                             .background(if (on) colors.primaryContainer else colors.surfaceVariant)
                             .border(2.dp, if (on) colors.primary else Color.Transparent, MaterialTheme.shapes.small)
-                            .selectable(selected = on, role = Role.RadioButton) { picked = opt.url },
+                            .selectable(selected = on, role = Role.RadioButton) { picked = key(opt) },
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
                     ) {
                         Text(opt.label, color = colors.onSurface, fontSize = 15.sp, fontWeight = FontWeight.Bold,
                             style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(sizeText(opt.sizeMb), style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Normal),
+                        Text(sizeText(opt.sizeMb, opt.approx), style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Normal),
                             color = colors.onSurfaceVariant)
                     }
                 }
             }
 
+            val blocked = video.blockedReason
             Button(
                 onClick = { onDownload(chosen) },
+                enabled = blocked == null,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(56.dp),
                 shape = CircleShape,
-                colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.primary,
+                    contentColor = colors.onPrimary,
+                    disabledContainerColor = colors.surfaceVariant,
+                    disabledContentColor = colors.onSurfaceVariant,
+                ),
             ) {
-                Icon(AppIcons.Download, contentDescription = null, modifier = Modifier.size(24.dp))
-                Spacer(Modifier.size(8.dp))
+                if (blocked == null) {
+                    Icon(AppIcons.Download, contentDescription = null, modifier = Modifier.size(24.dp))
+                    Spacer(Modifier.size(8.dp))
+                }
                 Text(
                     when {
-                        video.isStream -> "Download stream"
-                        chosen.sizeMb != null -> "Download ${chosen.label} · ${formatSize(chosen.sizeMb)}"
+                        blocked != null -> blocked
+                        chosen.sizeMb != null -> "Download ${chosen.label} · ${sizeText(chosen.sizeMb, chosen.approx)}"
                         else -> "Download ${chosen.label}"
                     },
                     style = MaterialTheme.typography.labelLarge,
@@ -342,9 +353,12 @@ private fun AllVideosSheet(
                     Text(v.fileName, style = MaterialTheme.typography.titleSmall, color = colors.onSurface,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
-                        if (v.isStream) "Stream (${v.format}) · qualities in Step 5"
-                        else listOf(opt.label, v.format, opt.sizeMb?.let(::formatSize).orEmpty(), v.durationLabel)
-                            .filter { it.isNotBlank() }.distinct().joinToString(" · "),
+                        v.blockedReason ?: listOf(
+                            opt.label,
+                            if (v.isStream) "${v.format} stream" else v.format,
+                            opt.sizeMb?.let { sizeText(it, opt.approx) }.orEmpty(),
+                            v.durationLabel,
+                        ).filter { it.isNotBlank() && it != "Stream" }.distinct().joinToString(" · "),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.onSurfaceVariant,
                     )
@@ -369,4 +383,5 @@ private fun AllVideosSheet(
     }
 }
 
-private fun sizeText(mb: Int?): String = mb?.let(::formatSize) ?: "size ?"
+private fun sizeText(mb: Int?, approx: Boolean = false): String =
+    mb?.let { (if (approx) "~" else "") + formatSize(it) } ?: "size ?"

@@ -27,6 +27,11 @@ data class DownloadRecord(
     val savedName: String? = null,  // final file name (MediaStore may add " (1)")
     val createdAt: Long = System.currentTimeMillis(),
     val finishedAt: Long = 0,
+    val isStream: Boolean = false,  // HLS / DASH
+    val variantId: String? = null,  // which quality inside the playlist
+    val audioId: String? = null,    // separate audio track
+    val partsDone: Int = 0,
+    val partsTotal: Int = 0,
 ) {
     val isActive: Boolean get() = state == RecordState.Queued || state == RecordState.Running
 
@@ -37,6 +42,8 @@ data class DownloadRecord(
         put("totalBytes", totalBytes); put("downloadedBytes", downloadedBytes)
         put("error", error ?: ""); put("mime", mime ?: ""); put("savedUri", savedUri ?: ""); put("savedName", savedName ?: "")
         put("createdAt", createdAt); put("finishedAt", finishedAt)
+        put("isStream", isStream); put("variantId", variantId ?: ""); put("audioId", audioId ?: "")
+        put("partsDone", partsDone); put("partsTotal", partsTotal)
     }
 
     companion object {
@@ -62,6 +69,11 @@ data class DownloadRecord(
                 savedName = o.optString("savedName").ifEmpty { null },
                 createdAt = o.optLong("createdAt", System.currentTimeMillis()),
                 finishedAt = o.optLong("finishedAt", 0),
+                isStream = o.optBoolean("isStream"),
+                variantId = o.optString("variantId").ifEmpty { null },
+                audioId = o.optString("audioId").ifEmpty { null },
+                partsDone = o.optInt("partsDone"),
+                partsTotal = o.optInt("partsTotal"),
             )
         }
     }

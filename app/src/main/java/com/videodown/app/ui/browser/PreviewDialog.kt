@@ -110,7 +110,7 @@ fun VideoPreviewDialog(
                     Text(video.fileName, style = MaterialTheme.typography.titleSmall, color = colors.onSurface,
                         maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Text(
-                        listOf(option.label, video.format, option.sizeMb?.let(::formatSize).orEmpty(), video.durationLabel)
+                        listOf(option.label, video.format, option.sizeMb?.let { (if (option.approx) "~" else "") + formatSize(it) }.orEmpty(), video.durationLabel)
                             .filter { it.isNotBlank() }.distinct().joinToString(" · "),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.onSurfaceVariant,

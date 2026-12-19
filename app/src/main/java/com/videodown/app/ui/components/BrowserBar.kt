@@ -71,6 +71,8 @@ fun BrowserBar(
     onDownloads: () -> Unit,
     onTabs: () -> Unit,
     modifier: Modifier = Modifier,
+    blockedCount: Int = 0,
+    onSiteInfo: () -> Unit = {},
 ) {
     val colors = MaterialTheme.colorScheme
     val icon = VideoDownTheme.extra.icon
@@ -113,6 +115,8 @@ fun BrowserBar(
 
             AddressPill(
                 tab = tab,
+                blockedCount = blockedCount,
+                onSiteInfo = onSiteInfo,
                 onClick = { onEditingChange(true) },
                 onReload = onReload,
                 onStop = onStop,
@@ -156,6 +160,8 @@ fun BrowserBar(
 @Composable
 private fun AddressPill(
     tab: TabInfo?,
+    blockedCount: Int,
+    onSiteInfo: () -> Unit,
     onClick: () -> Unit,
     onReload: () -> Unit,
     onStop: () -> Unit,
@@ -168,16 +174,40 @@ private fun AddressPill(
             .height(48.dp)
             .background(colors.surfaceVariant, CircleShape)
             .clickable(role = Role.Button, onClickLabel = "Edit address", onClick = onClick)
-            .padding(start = 16.dp, end = if (onPage) 0.dp else 16.dp),
+            .padding(start = if (onPage) 0.dp else 16.dp, end = if (onPage) 0.dp else 16.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (onPage) 0.dp else 8.dp),
     ) {
-        val (leadIcon, leadLabel) = when {
-            !onPage -> AppIcons.Search to null
-            tab!!.isSecure -> AppIcons.Lock to "Secure connection"
-            else -> AppIcons.LockOpen to "Not secure"
+        if (!onPage) {
+            Icon(AppIcons.Search, contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(16.dp))
+        } else {
+            // Site info: secure or not + ads blocked. The lime number is how many were blocked.
+            val secure = tab!!.isSecure
+            val label = (if (secure) "Secure site" else "Not secure") +
+                (if (blockedCount > 0) ", $blockedCount ads blocked" else "") + ". Site info"
+            Box(contentAlignment = Alignment.Center) {
+                IconButton(onClick = onSiteInfo, modifier = Modifier.size(48.dp)) {
+                    Icon(
+                        if (secure) AppIcons.Lock else AppIcons.LockOpen,
+                        contentDescription = label,
+                        tint = colors.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+                if (blockedCount > 0) {
+                    Text(
+                        if (blockedCount > 99) "99+" else "$blockedCount",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize * 0.85f),
+                        color = colors.onPrimary,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 6.dp, end = 2.dp)
+                            .background(colors.primary, CircleShape)
+                            .padding(horizontal = 4.dp),
+                    )
+                }
+            }
         }
-        Icon(leadIcon, contentDescription = leadLabel, tint = colors.onSurfaceVariant, modifier = Modifier.size(16.dp))
         Text(
             text = if (onPage) tab!!.host else "Search or type a URL",
             style = MaterialTheme.typography.bodyLarge,

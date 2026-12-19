@@ -33,6 +33,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.videodown.app.adblock.AdBlocker
 import com.videodown.app.ui.icons.AppIcons
 import com.videodown.app.ui.theme.VideoDownTheme
 
@@ -43,7 +45,9 @@ fun SettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     var wifiOnly by rememberSaveable { mutableStateOf(false) }
     var askQuality by rememberSaveable { mutableStateOf(true) }
     var autoDetect by rememberSaveable { mutableStateOf(true) }
-    var blockPopups by rememberSaveable { mutableStateOf(true) }
+    val adblockOn by AdBlocker.enabled.collectAsStateWithLifecycle()
+    val domainCount by AdBlocker.domainCount.collectAsStateWithLifecycle()
+    val allowedSites by AdBlocker.allowedSites.collectAsStateWithLifecycle()
     var parallel by rememberSaveable { mutableIntStateOf(3) }
 
     Column(modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
@@ -67,10 +71,30 @@ fun SettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
 
         Section("Browser")
         SwitchRow(AppIcons.Radar, "Find videos automatically", "Show the card when a page has videos", autoDetect) { autoDetect = it }
-        SwitchRow(AppIcons.Shield, "Block pop-ups", null, blockPopups) { blockPopups = it }
+
+        Section("Ad blocker")
+        SwitchRow(AppIcons.Shield, "Block ads and trackers", "Also stops pop-ups and redirects to ad sites", adblockOn) {
+            AdBlocker.setEnabled(it)
+        }
+        ValueRow(
+            AppIcons.Layers,
+            "Block list",
+            if (domainCount > 0) "%,d domains · StevenBlack/hosts (MIT)".format(domainCount) else "Loading…",
+            onClick = null,
+        )
+        ValueRow(
+            AppIcons.Globe,
+            "Sites allowed to show ads",
+            when (allowedSites.size) {
+                0 -> "None"
+                1 -> "1 site · tap to clear"
+                else -> "${allowedSites.size} sites · tap to clear"
+            },
+            onClick = if (allowedSites.isEmpty()) null else ({ AdBlocker.clearAllowedSites() }),
+        )
 
         Section("About")
-        ValueRow(AppIcons.Info, "Version", "0.4.0 (Step 4 preview)", onClick = null)
+        ValueRow(AppIcons.Info, "Version", "0.6.0 (Step 6 preview)", onClick = null)
         Text(
             "Videos protected with DRM can't be downloaded. Only save videos you have the right to keep.",
             style = MaterialTheme.typography.bodyMedium,

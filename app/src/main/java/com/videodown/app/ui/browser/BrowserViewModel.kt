@@ -25,9 +25,12 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import com.videodown.app.adblock.AdBlocker
 import com.videodown.app.data.DetectedVideo
 import com.videodown.app.detect.DetectorScript
+import com.videodown.app.detect.MediaKind
 import com.videodown.app.detect.MediaProbe
+import com.videodown.app.stream.StreamFetch
 import com.videodown.app.detect.MediaUrl
 import com.videodown.app.detect.TabDetector
 import kotlinx.coroutines.Dispatchers
@@ -69,6 +72,11 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
     private val detectors = ConcurrentHashMap<Long, TabDetector>()
     private val _detected = MutableStateFlow<Map<Long, List<DetectedVideo>>>(emptyMap())
     val detected: StateFlow<Map<Long, List<DetectedVideo>>> = _detected.asStateFlow()
+
+    /** Ads and trackers blocked on each tab's current page. */
+    private val _blocked = MutableStateFlow<Map<Long, Int>>(emptyMap())
+    val blocked: StateFlow<Map<Long, Int>> = _blocked.asStateFlow()
+    private val pageHosts = ConcurrentHashMap<Long, String>()
 
     /** Tabs whose "Video found" card the user closed (until the next page). */
     private val _cardHidden = MutableStateFlow<Set<Long>>(emptySet())
@@ -179,6 +187,15 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- Video detection ----------------------------------------------------------------
 
+    private fun countBlocked(id: Long) = _blocked.update { it + (id to ((it[id] ?: 0) + 1)) }
+
+    /** Turn the ad blocker off/on for the current tab's site, then reload so it takes effect. */
+    fun setAdsAllowedHere(allowed: Boolean) {
+        val host = pageHosts[_currentId.value] ?: return
+        AdBlocker.setSiteAllowed(host, allowed)
+        reload()
+    }
+
     private fun detector(id: Long) = detectors.getOrPut(id) { TabDetector() }
 
     /** Rebuild the tab's list for the UI, then check sizes of anything new. Safe from any thread. */
@@ -186,8 +203,17 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         val d = detectors[id] ?: return
         _detected.update { it + (id to d.snapshot()) }
         val toProbe = d.takeProbes()
-        if (toProbe.isEmpty()) return
+        val streams = d.takeStreamChecks()
+        if (toProbe.isEmpty() && streams.isEmpty()) return
         viewModelScope.launch(Dispatchers.IO) {
+            // Streams first: reading the playlist gives the real qualities and sizes.
+            streams.forEach { url ->
+                val info = runCatching {
+                    StreamFetch.inspect(url, MediaUrl.kindOf(url) == MediaKind.DASH, d.pageUrl(), d.headersFor(url))
+                }.getOrNull()
+                d.onStreamInfo(url, info)
+                if (detectors[id] === d) _detected.update { it + (id to d.snapshot()) }
+            }
             toProbe.forEach { url ->
                 val r = MediaProbe.probe(url, d.pageUrl(), d.headersFor(url))
                 d.onProbe(url, r?.bytes, r?.mime)
@@ -198,12 +224,16 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun newPage(id: Long, url: String) {
         detector(id).reset(url)
+        MediaUrl.hostOf(url)?.lowercase()?.let { pageHosts[id] = it } ?: pageHosts.remove(id)
+        _blocked.update { it - id }
         _cardHidden.update { it - id }
         publish(id)
     }
 
     private fun forgetVideos(id: Long) {
         detectors.remove(id)
+        pageHosts.remove(id)
+        _blocked.update { it - id }
         _detected.update { it - id }
         _cardHidden.update { it - id }
     }
@@ -276,8 +306,13 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
             update(id) { it.copy(url = url!!, loading = true, error = null) }
         }
 
+        override fun onPageCommitVisible(view: WebView, url: String?) {
+            if (AdBlocker.activeFor(pageHosts[id])) view.evaluateJavascript(AdBlocker.HIDE_ADS_JS, null)
+        }
+
         override fun onPageFinished(view: WebView, url: String?) {
             if (isBlank(url)) return
+            if (AdBlocker.activeFor(pageHosts[id])) view.evaluateJavascript(AdBlocker.HIDE_ADS_JS, null)
             view.evaluateJavascript(if (startScriptInstalled) DetectorScript.RESCAN else DetectorScript.JS, null)
             update(id) {
                 it.copy(
@@ -304,6 +339,11 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         /** Runs on a WebView background thread for every request: only look, never block or change it. */
         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
             val url = request.url?.toString() ?: return null
+            // Ad blocker first: blocked requests never reach the site (or the video detector).
+            if (!request.isForMainFrame && AdBlocker.shouldBlock(url, pageHosts[id])) {
+                countBlocked(id)
+                return AdBlocker.blockedResponse()
+            }
             if (detector(id).onRequest(url, request.requestHeaders.orEmpty())) publish(id)
             return null
         }
@@ -321,7 +361,16 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
 
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             val uri = request.url
-            return when (uri.scheme?.lowercase()) {
+            val scheme = uri.scheme?.lowercase()
+            // A page trying to send you to an ad site (pop-up turned redirect, "tap anywhere" overlays).
+            if ((scheme == "http" || scheme == "https") && request.isForMainFrame &&
+                AdBlocker.shouldBlock(uri.toString(), pageHosts[id])
+            ) {
+                countBlocked(id)
+                _messages.tryEmit("Blocked a redirect to an ad site")
+                return true
+            }
+            return when (scheme) {
                 "http", "https", "about", "data", "blob" -> false   // let the WebView handle it
                 "javascript" -> true
                 "intent" -> { openIntentUri(view, uri.toString()); true }

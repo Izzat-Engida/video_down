@@ -190,7 +190,12 @@ private fun ActiveCard(d: DownloadItem, onTogglePause: () -> Unit, onCancel: () 
 }
 
 private fun statusLine(d: DownloadItem): String {
-    val progress = if (d.sizeKnown) "${d.downloadedMb.toInt()} of ${formatMb(d.totalMb)} MB" else "${d.downloadedMb.toInt()} MB"
+    val progress = when {
+        d.isStream && d.partsTotal > 0 -> "${d.partsDone} of ${d.partsTotal} parts · ${d.downloadedMb.toInt()} MB"
+        d.isStream -> "Reading the stream…"
+        d.totalMb > 0f -> "${d.downloadedMb.toInt()} of ${formatMb(d.totalMb)} MB"
+        else -> "${d.downloadedMb.toInt()} MB"
+    }
     return when (d.state) {
         DownloadState.Queued -> "Waiting to start…"
         DownloadState.Paused -> "Paused · $progress"

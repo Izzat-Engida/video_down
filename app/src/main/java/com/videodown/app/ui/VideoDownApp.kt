@@ -35,7 +35,9 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.videodown.app.ui.browser.BrowserScreen
 import com.videodown.app.ui.browser.BrowserViewModel
 import com.videodown.app.ui.browser.FullscreenVideo
+import com.videodown.app.ui.browser.SiteSheet
 import com.videodown.app.ui.browser.TabsSheet
+import com.videodown.app.adblock.AdBlocker
 import com.videodown.app.ui.components.BrowserBar
 import com.videodown.app.ui.downloads.DownloadsScreen
 import com.videodown.app.ui.settings.SettingsScreen
@@ -61,6 +63,10 @@ fun VideoDownApp(
     val fullscreenView by browser.fullscreen.collectAsStateWithLifecycle()
     val detected by browser.detected.collectAsStateWithLifecycle()
     val cardHidden by browser.cardHidden.collectAsStateWithLifecycle()
+    val blocked by browser.blocked.collectAsStateWithLifecycle()
+    val adblockOn by AdBlocker.enabled.collectAsStateWithLifecycle()
+    val allowedSites by AdBlocker.allowedSites.collectAsStateWithLifecycle()
+    var showSite by rememberSaveable { mutableStateOf(false) }
     val tab = tabs.firstOrNull { it.id == currentId } ?: tabs.first()
 
     var screen by rememberSaveable { mutableStateOf(Screen.Browser) }
@@ -154,6 +160,8 @@ fun VideoDownApp(
                         onStop = browser::stop,
                         onDownloads = { screen = if (screen == Screen.Downloads) Screen.Browser else Screen.Downloads },
                         onTabs = { showTabs = true },
+                        blockedCount = if (screen == Screen.Browser) blocked[tab.id] ?: 0 else 0,
+                        onSiteInfo = { showSite = true },
                         modifier = Modifier.imePadding(),
                     )
                 }
@@ -172,12 +180,12 @@ fun VideoDownApp(
                         onDismissCard = { browser.hideCard(tab.id) },
                         onShowCard = { browser.showCard(tab.id) },
                         onDownload = { video, option ->
-                            val started = vm.startDownload(video, option)
-                            if (started) askForNotificationsOnce()
+                            val refused = vm.startDownload(video, option)
+                            if (refused == null) askForNotificationsOnce()
                             scope.launch {
                                 snackbar.currentSnackbarData?.dismiss()
-                                if (!started) {
-                                    snackbar.showSnackbar("Stream downloads (HLS/DASH) arrive in Step 5")
+                                if (refused != null) {
+                                    snackbar.showSnackbar(refused)
                                     return@launch
                                 }
                                 val r = snackbar.showSnackbar("Downloading ${option.label}", actionLabel = "View")
@@ -216,6 +224,18 @@ fun VideoDownApp(
 
         // Full-screen video sits on top of everything, including the bars.
         fullscreenView?.let { FullscreenVideo(it, onExit = browser::exitFullscreen) }
+    }
+
+    if (showSite && !tab.isHome) {
+        SiteSheet(
+            tab = tab,
+            blockedCount = blocked[tab.id] ?: 0,
+            blockerOn = adblockOn,
+            siteAllowed = AdBlocker.site(tab.host) in allowedSites,
+            onDismiss = { showSite = false },
+            onSetSiteAllowed = { allow -> browser.setAdsAllowedHere(allow) },
+            onOpenSettings = { showSite = false; openSettings() },
+        )
     }
 
     if (showTabs) {
