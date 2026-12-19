@@ -32,6 +32,7 @@ import com.videodown.app.ui.browser.TabsSheet
 import com.videodown.app.ui.components.BrowserBar
 import com.videodown.app.ui.downloads.DownloadsScreen
 import com.videodown.app.ui.settings.SettingsScreen
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
 enum class Screen { Browser, Downloads, Settings }
@@ -42,6 +43,7 @@ enum class Screen { Browser, Downloads, Settings }
  */
 @Composable
 fun VideoDownApp(
+    incomingUrl: MutableStateFlow<String?> = MutableStateFlow(null),
     vm: AppViewModel = viewModel(),
     browser: BrowserViewModel = viewModel(),
 ) {
@@ -49,6 +51,8 @@ fun VideoDownApp(
     val tabs by browser.tabs.collectAsStateWithLifecycle()
     val currentId by browser.currentId.collectAsStateWithLifecycle()
     val fullscreenView by browser.fullscreen.collectAsStateWithLifecycle()
+    val detected by browser.detected.collectAsStateWithLifecycle()
+    val cardHidden by browser.cardHidden.collectAsStateWithLifecycle()
     val tab = tabs.firstOrNull { it.id == currentId } ?: tabs.first()
 
     var screen by rememberSaveable { mutableStateOf(Screen.Browser) }
@@ -62,6 +66,16 @@ fun VideoDownApp(
     val toast: (String) -> Unit = { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() }
 
     LaunchedEffect(browser) { browser.messages.collect(toast) }
+
+    // Links opened from other apps.
+    val linkFromOutside by incomingUrl.collectAsStateWithLifecycle()
+    LaunchedEffect(linkFromOutside) {
+        val url = linkFromOutside ?: return@LaunchedEffect
+        incomingUrl.value = null
+        browser.openFromOutside(url)
+        screen = Screen.Browser
+        editing = false
+    }
 
     fun openSettings() {
         settingsReturnTo = screen
@@ -120,17 +134,21 @@ fun VideoDownApp(
                     Screen.Browser -> BrowserScreen(
                         tab = tab,
                         webView = if (tab.isHome) null else browser.webView(tab.id),
-                        detected = state.detected,
-                        cardVisible = state.videoCardVisible,
+                        detected = detected[tab.id].orEmpty(),
+                        cardVisible = tab.id !in cardHidden,
                         onSearch = { editing = true },
                         onOpen = browser::load,
                         onRetry = browser::reload,
-                        onDismissCard = vm::dismissVideoCard,
+                        onDismissCard = { browser.hideCard(tab.id) },
+                        onShowCard = { browser.showCard(tab.id) },
                         onDownload = { video, option ->
                             vm.startDownload(video, option)
                             scope.launch {
                                 snackbar.currentSnackbarData?.dismiss()
-                                val r = snackbar.showSnackbar("Added ${option.label} to downloads", actionLabel = "View")
+                                val r = snackbar.showSnackbar(
+                                    "Added ${option.label} (simulated until Step 4)",
+                                    actionLabel = "View",
+                                )
                                 if (r == SnackbarResult.ActionPerformed) screen = Screen.Downloads
                             }
                         },

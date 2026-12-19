@@ -1,6 +1,12 @@
 package com.videodown.app.ui.components
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
+import com.videodown.app.ui.icons.AppIcons
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -56,6 +62,7 @@ fun RoundIconButton(
 fun Thumbnail(
     color: Long,
     modifier: Modifier = Modifier,
+    image: ImageBitmap? = null,
     width: Dp = 72.dp,
     height: Dp = 48.dp,
     content: @Composable BoxScope.() -> Unit = {},
@@ -65,8 +72,32 @@ fun Thumbnail(
             .size(width, height)
             .clip(MaterialTheme.shapes.small)
             .background(Color(color)),
-        content = content,
-    )
+    ) {
+        if (image != null) {
+            Image(image, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize())
+        }
+        content()
+    }
+}
+
+/** A thumbnail you can tap to preview the video: picture + a round play badge. */
+@Composable
+fun PreviewThumbnail(color: Long, image: ImageBitmap?, label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Thumbnail(
+        color = color,
+        image = image,
+        modifier = modifier.clickable(role = Role.Button, onClickLabel = label, onClick = onClick),
+    ) {
+        Box(
+            Modifier
+                .align(Alignment.Center)
+                .size(24.dp)
+                .background(Color(0x99000000), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(AppIcons.Play, contentDescription = label, tint = Color.White, modifier = Modifier.size(14.dp))
+        }
+    }
 }
 
 /** Small "4:02" label in the corner of a thumbnail. */
@@ -134,5 +165,8 @@ fun CountBadge(count: Int, modifier: Modifier = Modifier) {
         )
     }
 }
+
+/** 18 → "18 MB", 2827 → "2.8 GB". */
+fun formatSize(mb: Int): String = if (mb >= 1024) "%.1f GB".format(mb / 1024f) else "$mb MB"
 
 fun formatMb(mb: Float): String = if (mb >= 100f || mb == mb.toInt().toFloat()) "${mb.toInt()}" else "%.1f".format(mb)

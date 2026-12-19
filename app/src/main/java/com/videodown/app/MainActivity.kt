@@ -1,5 +1,6 @@
 package com.videodown.app
 
+import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -8,9 +9,14 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import com.videodown.app.ui.VideoDownApp
 import com.videodown.app.ui.theme.VideoDownTheme
+import kotlinx.coroutines.flow.MutableStateFlow
 
 /** The single Activity. Everything on screen is Compose (like a React root). */
 class MainActivity : ComponentActivity() {
+
+    /** A web link another app asked us to open (consumed once by the UI). */
+    private val incomingUrl = MutableStateFlow<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         // Draw behind the status/navigation bars; light icons because the app is black.
         enableEdgeToEdge(
@@ -18,10 +24,19 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) incomingUrl.value = linkFrom(intent)
         setContent {
             VideoDownTheme {
-                VideoDownApp()
+                VideoDownApp(incomingUrl = incomingUrl)
             }
         }
     }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        linkFrom(intent)?.let { incomingUrl.value = it }
+    }
+
+    private fun linkFrom(intent: Intent?): String? =
+        intent?.takeIf { it.action == Intent.ACTION_VIEW }?.dataString
 }

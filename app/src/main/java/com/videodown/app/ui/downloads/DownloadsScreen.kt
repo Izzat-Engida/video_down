@@ -34,6 +34,7 @@ import com.videodown.app.ui.components.DurationChip
 import com.videodown.app.ui.components.ProgressRing
 import com.videodown.app.ui.components.RoundIconButton
 import com.videodown.app.ui.components.Thumbnail
+import com.videodown.app.detect.rememberThumbnail
 import com.videodown.app.ui.components.formatMb
 import com.videodown.app.ui.icons.AppIcons
 import com.videodown.app.ui.theme.VideoDownTheme
@@ -152,7 +153,7 @@ private fun SavedRow(d: DownloadItem, onPlay: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Thumbnail(d.thumbColor) { DurationChip(d.durationLabel) }
+            Thumbnail(d.thumbColor, image = rememberThumbnail(d.thumb)) { DurationChip(d.durationLabel) }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(d.fileName, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
                     color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)

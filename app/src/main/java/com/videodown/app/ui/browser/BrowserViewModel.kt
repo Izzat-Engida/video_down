@@ -18,9 +18,21 @@ import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import com.videodown.app.data.DetectedVideo
+import com.videodown.app.detect.DetectorScript
+import com.videodown.app.detect.MediaProbe
+import com.videodown.app.detect.MediaUrl
+import com.videodown.app.detect.TabDetector
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -53,6 +65,15 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
     val fullscreen: StateFlow<View?> = _fullscreen.asStateFlow()
     private var fullscreenCallback: WebChromeClient.CustomViewCallback? = null
 
+    /** Videos found on each tab's current page (tab id → list, best first). */
+    private val detectors = ConcurrentHashMap<Long, TabDetector>()
+    private val _detected = MutableStateFlow<Map<Long, List<DetectedVideo>>>(emptyMap())
+    val detected: StateFlow<Map<Long, List<DetectedVideo>>> = _detected.asStateFlow()
+
+    /** Tabs whose "Video found" card the user closed (until the next page). */
+    private val _cardHidden = MutableStateFlow<Set<Long>>(emptySet())
+    val cardHidden: StateFlow<Set<Long>> = _cardHidden.asStateFlow()
+
     /** Short messages for a toast ("No app can open this link"). */
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
@@ -71,6 +92,13 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         val id = _currentId.value
         update(id) { it.copy(url = url, error = null, loading = true, progress = 5) }
         webView(id).loadUrl(url)
+    }
+
+    /** A link from another app: open it in the current tab if that is empty, else in a new tab. */
+    fun openFromOutside(url: String) {
+        if (!MediaUrl.isHttp(url)) return
+        if (!currentTab.isHome) newTab()
+        load(url)
     }
 
     fun reload() {
@@ -104,6 +132,7 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
     /** Back past the first page returns to the Home page; the old WebView is thrown away. */
     private fun goHome(id: Long) {
         webViews.remove(id)?.let(::destroy)
+        forgetVideos(id)
         update(id) { TabInfo(id) }
     }
 
@@ -124,6 +153,7 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
 
     fun close(id: Long) {
         webViews.remove(id)?.let(::destroy)
+        forgetVideos(id)
         val rest = _tabs.value.filter { it.id != id }
         if (rest.isEmpty()) {
             val fresh = TabInfo(nextId++)
@@ -143,6 +173,57 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
         fullscreenCallback = null
         _fullscreen.value = null
     }
+
+    fun hideCard(id: Long) = _cardHidden.update { it + id }
+    fun showCard(id: Long) = _cardHidden.update { it - id }
+
+    // ---- Video detection ----------------------------------------------------------------
+
+    private fun detector(id: Long) = detectors.getOrPut(id) { TabDetector() }
+
+    /** Rebuild the tab's list for the UI, then check sizes of anything new. Safe from any thread. */
+    private fun publish(id: Long) {
+        val d = detectors[id] ?: return
+        _detected.update { it + (id to d.snapshot()) }
+        val toProbe = d.takeProbes()
+        if (toProbe.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            toProbe.forEach { url ->
+                val r = MediaProbe.probe(url, d.pageUrl(), d.headersFor(url))
+                d.onProbe(url, r?.bytes, r?.mime)
+            }
+            if (detectors[id] === d) _detected.update { it + (id to d.snapshot()) }
+        }
+    }
+
+    private fun newPage(id: Long, url: String) {
+        detector(id).reset(url)
+        _cardHidden.update { it - id }
+        publish(id)
+    }
+
+    private fun forgetVideos(id: Long) {
+        detectors.remove(id)
+        _detected.update { it - id }
+        _cardHidden.update { it - id }
+    }
+
+    /** Hook the page script and its message channel into a new WebView. */
+    private fun WebView.installDetector(id: Long) {
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            WebViewCompat.addWebMessageListener(this, DetectorScript.CHANNEL, setOf("*")) { _, message, _, _, _ ->
+                val json = message.data ?: return@addWebMessageListener
+                if (json.length < 200_000 && detector(id).onPageScript(json)) publish(id)
+            }
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                WebViewCompat.addDocumentStartJavaScript(this, DetectorScript.JS, setOf("*"))
+                startScriptInstalled = true
+            }
+        }
+    }
+
+    // Older WebViews can't inject at page start; then the script is run when a page finishes.
+    private var startScriptInstalled = false
 
     override fun onCleared() {
         webViews.values.forEach(::destroy)
@@ -177,6 +258,7 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
                 allowFileAccess = false
                 allowContentAccess = false
             }
+            installDetector(id)
             webViewClient = PageClient(id)
             webChromeClient = ChromeClient(id)
             setDownloadListener { _, _, _, _, _ ->
@@ -190,11 +272,13 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
 
         override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
             if (isBlank(url)) return
+            newPage(id, url!!)
             update(id) { it.copy(url = url!!, loading = true, error = null) }
         }
 
         override fun onPageFinished(view: WebView, url: String?) {
             if (isBlank(url)) return
+            view.evaluateJavascript(if (startScriptInstalled) DetectorScript.RESCAN else DetectorScript.JS, null)
             update(id) {
                 it.copy(
                     loading = false,
@@ -208,7 +292,20 @@ class BrowserViewModel(app: Application) : AndroidViewModel(app) {
 
         override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
             if (isBlank(url)) return
+            // Single-page sites change the URL without loading a new page: start a fresh list and rescan.
+            val before = detectors[id]?.pageUrl()?.let(MediaUrl::withoutFragment)
+            if (!isReload && before != null && before != MediaUrl.withoutFragment(url!!)) {
+                newPage(id, url)
+                view.evaluateJavascript(DetectorScript.RESCAN, null)
+            }
             update(id) { it.copy(url = url!!, canGoBack = view.canGoBack(), canGoForward = view.canGoForward()) }
+        }
+
+        /** Runs on a WebView background thread for every request: only look, never block or change it. */
+        override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+            val url = request.url?.toString() ?: return null
+            if (detector(id).onRequest(url, request.requestHeaders.orEmpty())) publish(id)
+            return null
         }
 
         override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {

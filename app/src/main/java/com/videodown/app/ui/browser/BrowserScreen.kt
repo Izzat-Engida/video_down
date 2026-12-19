@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
@@ -33,6 +35,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -49,7 +52,9 @@ import androidx.compose.ui.unit.sp
 import com.videodown.app.data.DetectedVideo
 import com.videodown.app.data.QualityOption
 import com.videodown.app.ui.components.RoundIconButton
-import com.videodown.app.ui.components.Thumbnail
+import com.videodown.app.detect.rememberThumbnail
+import com.videodown.app.ui.components.PreviewThumbnail
+import com.videodown.app.ui.components.formatSize
 import com.videodown.app.ui.icons.AppIcons
 
 /**
@@ -68,10 +73,12 @@ fun BrowserScreen(
     onOpen: (String) -> Unit,
     onRetry: () -> Unit,
     onDismissCard: () -> Unit,
+    onShowCard: () -> Unit,
     onDownload: (DetectedVideo, QualityOption) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var showAll by rememberSaveable { mutableStateOf(false) }
+    var preview by remember { mutableStateOf<Pair<DetectedVideo, QualityOption>?>(null) }
 
     Box(modifier.fillMaxSize()) {
         if (tab.isHome || webView == null) {
@@ -83,13 +90,40 @@ fun BrowserScreen(
         tab.error?.let { ErrorPanel(it, onRetry, Modifier.fillMaxSize()) }
 
         val main = detected.firstOrNull()
-        if (cardVisible && main != null && !tab.isHome) {
+        if (!cardVisible && main != null && !tab.isHome && tab.error == null) {
+            // Card closed: a small button keeps the videos one tap away.
+            Surface(
+                onClick = onShowCard,
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+                shadowElevation = 4.dp,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(16.dp)
+                    .height(48.dp),
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(AppIcons.Download, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Text(
+                        if (detected.size == 1) "1 video" else "${detected.size} videos",
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
+            }
+        }
+        if (cardVisible && main != null && !tab.isHome && tab.error == null) {
             VideoFoundCard(
                 video = main,
                 moreCount = detected.size - 1,
                 onDismiss = onDismissCard,
                 onDownload = { onDownload(main, it) },
                 onShowAll = { showAll = true },
+                onPreview = { preview = main to it },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(8.dp),
@@ -108,12 +142,26 @@ fun BrowserScreen(
                 videos = detected,
                 host = tab.host,
                 onDownload = { v -> onDownload(v, v.options.first()) },
+                onPreview = { v -> preview = v to v.options.first() },
                 onDownloadAll = {
                     detected.forEach { onDownload(it, it.options.first()) }
                     showAll = false
                 },
             )
         }
+    }
+
+    preview?.let { (video, option) ->
+        VideoPreviewDialog(
+            video = video,
+            option = option,
+            onDismiss = { preview = null },
+            onDownload = {
+                preview = null
+                showAll = false
+                onDownload(video, option)
+            },
+        )
     }
 }
 
@@ -163,11 +211,13 @@ private fun VideoFoundCard(
     onDismiss: () -> Unit,
     onDownload: (QualityOption) -> Unit,
     onShowAll: () -> Unit,
+    onPreview: (QualityOption) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
-    var picked by rememberSaveable(video.id) { mutableStateOf(video.options.first().label) }
-    val chosen = video.options.firstOrNull { it.label == picked } ?: video.options.first()
+    val options = video.options.take(4)
+    var picked by rememberSaveable(video.id) { mutableStateOf(options.first().url) }
+    val chosen = options.firstOrNull { it.url == picked } ?: options.first()
 
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -177,18 +227,16 @@ private fun VideoFoundCard(
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Box(
-                    Modifier
-                        .size(48.dp)
-                        .background(colors.primaryContainer, MaterialTheme.shapes.small),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(AppIcons.VideoFile, contentDescription = null, tint = colors.onSurface)
-                }
+                PreviewThumbnail(
+                    color = video.thumbColor,
+                    image = rememberThumbnail(video.thumbSource()),
+                    label = "Preview video",
+                    onClick = { onPreview(chosen) },
+                )
                 Column(Modifier.weight(1f)) {
                     Text("Video found", style = MaterialTheme.typography.titleSmall, color = colors.onSurface)
                     Text(
-                        "${video.fileName} · ${video.format} · ${video.durationLabel}",
+                        listOf(video.fileName, video.format, video.durationLabel).filter { it.isNotBlank() }.joinToString(" · "),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.onSurfaceVariant,
                         maxLines = 1,
@@ -199,9 +247,10 @@ private fun VideoFoundCard(
             }
 
             // Quality picker: a radio group, so screen readers announce "1080p, selected".
-            Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                video.options.forEach { opt ->
-                    val on = opt.label == chosen.label
+            // Hidden when there is only one choice (nothing to pick).
+            if (options.size > 1) Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                options.forEach { opt ->
+                    val on = opt.url == chosen.url
                     Column(
                         Modifier
                             .weight(1f)
@@ -209,13 +258,13 @@ private fun VideoFoundCard(
                             .clip(MaterialTheme.shapes.small)
                             .background(if (on) colors.primaryContainer else colors.surfaceVariant)
                             .border(2.dp, if (on) colors.primary else Color.Transparent, MaterialTheme.shapes.small)
-                            .selectable(selected = on, role = Role.RadioButton) { picked = opt.label },
+                            .selectable(selected = on, role = Role.RadioButton) { picked = opt.url },
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
                     ) {
                         Text(opt.label, color = colors.onSurface, fontSize = 15.sp, fontWeight = FontWeight.Bold,
-                            style = MaterialTheme.typography.labelMedium)
-                        Text("${opt.sizeMb} MB", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Normal),
+                            style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(sizeText(opt.sizeMb), style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Normal),
                             color = colors.onSurfaceVariant)
                     }
                 }
@@ -231,7 +280,16 @@ private fun VideoFoundCard(
             ) {
                 Icon(AppIcons.Download, contentDescription = null, modifier = Modifier.size(24.dp))
                 Spacer(Modifier.size(8.dp))
-                Text("Download ${chosen.label} · ${chosen.sizeMb} MB", style = MaterialTheme.typography.labelLarge)
+                Text(
+                    when {
+                        video.isStream -> "Download stream"
+                        chosen.sizeMb != null -> "Download ${chosen.label} · ${formatSize(chosen.sizeMb)}"
+                        else -> "Download ${chosen.label}"
+                    },
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
 
             if (moreCount > 0) {
@@ -252,11 +310,13 @@ private fun AllVideosSheet(
     videos: List<DetectedVideo>,
     host: String,
     onDownload: (DetectedVideo) -> Unit,
+    onPreview: (DetectedVideo) -> Unit,
     onDownloadAll: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     Column(
         Modifier
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp)
             .navigationBarsPadding()
             .padding(bottom = 16.dp),
@@ -272,15 +332,19 @@ private fun AllVideosSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Thumbnail(v.thumbColor) {
-                    Icon(AppIcons.Play, null, tint = Color.White, modifier = Modifier.size(16.dp).align(Alignment.Center))
-                }
+                PreviewThumbnail(
+                    color = v.thumbColor,
+                    image = rememberThumbnail(v.thumbSource()),
+                    label = "Preview ${v.fileName}",
+                    onClick = { onPreview(v) },
+                )
                 Column(Modifier.weight(1f)) {
                     Text(v.fileName, style = MaterialTheme.typography.titleSmall, color = colors.onSurface,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
-                        if (v.isStream) "Stream (${v.format}) · up to ${opt.label} · ~${opt.sizeMb} MB"
-                        else "${opt.label} · ${v.format} · ${opt.sizeMb} MB",
+                        if (v.isStream) "Stream (${v.format}) · qualities in Step 5"
+                        else listOf(opt.label, v.format, opt.sizeMb?.let(::formatSize).orEmpty(), v.durationLabel)
+                            .filter { it.isNotBlank() }.distinct().joinToString(" · "),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.onSurfaceVariant,
                     )
@@ -304,3 +368,5 @@ private fun AllVideosSheet(
         }
     }
 }
+
+private fun sizeText(mb: Int?): String = mb?.let(::formatSize) ?: "size ?"

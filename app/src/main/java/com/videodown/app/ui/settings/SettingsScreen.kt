@@ -70,7 +70,7 @@ fun SettingsScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
         SwitchRow(AppIcons.Shield, "Block pop-ups", null, blockPopups) { blockPopups = it }
 
         Section("About")
-        ValueRow(AppIcons.Info, "Version", "0.2.0 (Step 2 preview)", onClick = null)
+        ValueRow(AppIcons.Info, "Version", "0.3.0 (Step 3 preview)", onClick = null)
         Text(
             "Videos protected with DRM can't be downloaded. Only save videos you have the right to keep.",
             style = MaterialTheme.typography.bodyMedium,

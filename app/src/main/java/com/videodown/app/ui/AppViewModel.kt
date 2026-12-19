@@ -18,9 +18,6 @@ import kotlin.random.Random
 
 /** Everything the screens show. One immutable snapshot, like a React state object. */
 data class AppUiState(
-    // Filled by real detection in Step 3; empty until then so real pages never show fake videos.
-    val detected: List<DetectedVideo> = emptyList(),
-    val videoCardVisible: Boolean = true,
     val downloads: List<DownloadItem> = FakeData.downloads,
 ) {
     val active: List<DownloadItem> get() = downloads.filter { it.state != DownloadState.Done }
@@ -29,7 +26,8 @@ data class AppUiState(
 }
 
 /**
- * Step 1: holds fake state and simulates download progress so the UI feels alive.
+ * Holds the downloads list. Until Step 4 the progress is simulated so the UI feels alive;
+ * the file names, qualities and sizes already come from real detected videos.
  * Step 4 swaps the simulation for the real download engine; the screens stay the same.
  */
 class AppViewModel : ViewModel() {
@@ -47,22 +45,21 @@ class AppViewModel : ViewModel() {
         }
     }
 
-    fun dismissVideoCard() = _state.update { it.copy(videoCardVisible = false) }
-
     fun startDownload(video: DetectedVideo, option: QualityOption) {
         val ext = if (option.label == "Audio") "m4a" else "mp4"
         val item = DownloadItem(
             id = nextId++,
             fileName = "${video.fileName}-${option.label.lowercase()}.$ext",
             quality = option.label,
-            totalMb = option.sizeMb.toFloat(),
+            totalMb = (option.sizeMb ?: 50).toFloat(),   // unknown size: simulate 50 MB
             downloadedMb = 0f,
             speedMbPerSec = 3.5f,
             state = DownloadState.Running,
             isStream = video.isStream,
-            partsTotal = if (video.isStream) option.sizeMb else 0,
+            partsTotal = if (video.isStream) 200 else 0,
             durationLabel = video.durationLabel,
             thumbColor = video.thumbColor,
+            thumb = video.thumbSource(),
         )
         _state.update { it.copy(downloads = listOf(item) + it.downloads) }
     }
